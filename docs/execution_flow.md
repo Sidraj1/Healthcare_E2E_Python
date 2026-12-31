@@ -1,85 +1,160 @@
 # Test Execution Flow
 
-This document follows the implemented path from a Pytest command to the HTML report.
+This document explains how the automation framework runs from a Pytest command through test execution and HTML report generation.
 
-## Flow diagram
+## Flow Diagram
 
 ```text
 Pytest command
     -> pytest.ini configuration and test discovery
-    -> fixtures in conftest.py
-    -> test function in tests/ui/ or tests/api/
-    -> page object in pages/ or OpenEMRApiClient in utils/
+    -> Fixtures in conftest.py
+    -> Test function in tests/ui/ or tests/api/
+    -> Page object in pages/ or OpenEMRApiClient in utils/
     -> OpenEMR demo UI or FHIR API
-    -> Playwright expect/assert or API response assertions
-    -> failure screenshot hook, when a browser page is available
+    -> Playwright assertions or API response assertions
+    -> Failure screenshot hook (when a browser page is available)
     -> pytest-html report
 ```
 
-## 1. Command and configuration
+## 1. Command and Configuration
 
-Examples:
+The framework supports running the complete test suite or individual test modules.
 
 ```powershell
 python -m pytest
-python -m pytest tests\ui\
-python -m pytest tests\api\
+python -m pytest tests/ui/
+python -m pytest tests/api/
 ```
 
-`pytest.ini` sets `testpaths = tests` and the `test_*.py` naming convention, enables verbose output with short tracebacks, and configures the self-contained report at `reports/healthcare_report.html`. It also supplies a default `base_url` for the Playwright plugin. The project fixture `app_url` separately reads `OPENEMR_BASE_URL` and otherwise uses the alternate OpenEMR demo URL.
+The `pytest.ini` file configures:
 
-Pytest discovers UI tests under `tests/ui/` and API tests under `tests/api/`. Parametrization in the API tests creates separate cases for each supported resource type.
+- `testpaths = tests` for test discovery.
+- `test_*.py` as the test file naming convention.
+- Verbose output with short tracebacks.
+- The HTML report path: `reports/healthcare_report.html`.
+- A default `base_url` for the Playwright plugin.
 
-## 2. Shared fixtures in `conftest.py`
+The project-level `app_url` fixture separately reads `OPENEMR_BASE_URL` and uses the alternate OpenEMR demo URL when the variable is not configured.
 
-- `app_url` is a session-scoped URL configuration fixture.
-- `openemr_page` uses the Playwright plugin's `page`, navigates to `app_url`, and returns the page.
-- `demo_credentials` returns `OPENEMR_USERNAME` and `OPENEMR_PASSWORD`. If either is missing, Pytest skips the test requesting this fixture. Invalid non-empty values are not skipped.
-- `fhir_api_client` creates `OpenEMRApiClient` and supplies `OPENEMR_API_TOKEN` if configured.
-- `unauthenticated_fhir_api_client` creates the same client without a token.
-- Both API fixtures close the Requests session after the test.
+Pytest discovers UI tests under `tests/ui/` and API tests under `tests/api/`. Parametrized API tests generate separate test cases for the supported FHIR resource types.
 
-`load_dotenv()` loads optional `.env` values when `conftest.py` is imported. Existing shell/CI environment configuration is also available to `os.getenv`.
+## 2. Shared Fixtures in `conftest.py`
 
-## 3. UI test path
+The shared fixtures provide configuration and reusable test resources.
 
-An authenticated Calendar test requests `openemr_page`, `app_url`, and `demo_credentials`. A missing credential makes Pytest report that test as skipped before its body runs. With credentials present:
+- `app_url`: Session-scoped fixture that provides the application URL.
+- `openemr_page`: Uses the Playwright plugin's `page` fixture, navigates to `app_url`, and returns the browser page.
+- `demo_credentials`: Reads `OPENEMR_USERNAME` and `OPENEMR_PASSWORD`. If either value is missing, Pytest skips tests that request this fixture. Invalid non-empty credentials are not automatically skipped.
+- `fhir_api_client`: Creates an `OpenEMRApiClient` instance and supplies `OPENEMR_API_TOKEN` when configured.
+- `unauthenticated_fhir_api_client`: Creates the same API client without an authorization token.
 
-1. The test creates `LoginPage(page, app_url)` and navigates to the app.
-2. `LoginPage.login()` fills the labeled username and password inputs and clicks the Login button.
-3. The test checks the authenticated page title with Playwright's `expect`.
-4. The test creates `CalendarPage(page)`, whose `FrameLocator` scopes controls to `iframe[name="cal"]`.
-5. The test checks Calendar controls/date or performs a view/date action and checks the resulting UI state.
+Both API fixtures close their Requests session after the test finishes.
 
-Finder tests follow the same login path, then use `PatientSearchPage`. That page object waits for the Calendar frame, expands navigation if necessary, opens Finder, and scopes search fields and controls to `iframe[name="fin"]`.
+`load_dotenv()` loads optional values from the local `.env` file when `conftest.py` is imported. Environment variables already configured in the shell or CI environment can also be accessed through `os.getenv()`.
 
-The unauthenticated UI tests in `tests/ui/test_login.py` do not request `demo_credentials`; they can still verify empty/invalid login behavior without configured demo credentials.
+## 3. UI Test Execution
 
-## 4. API test path
+Authenticated Calendar tests request the `openemr_page`, `app_url`, and `demo_credentials` fixtures.
 
-The API tests request one of the API client fixtures:
+If the required credentials are missing, Pytest skips the test before its test body executes.
 
-1. `OpenEMRApiClient` combines `app_url` with `/apis/default/fhir`.
-2. `get_fhir_metadata()`, `head_fhir_metadata()`, or `get_fhir_resource()` makes a Requests call with a timeout and FHIR JSON Accept header.
-3. If an optional token is configured, the client adds a Bearer authorization header. The client does not obtain or refresh tokens.
-4. `test_fhir_metadata.py` checks the public CapabilityStatement and checks that protected read/search calls without credentials return 401.
-5. `test_fhir_resources.py` contains token-gated read-only resource tests. Per-resource search/read tests also require an environment-provided test ID. Missing prerequisites skip those tests; no skipped result is considered a pass.
-6. The API fixture closes the session after the test.
+When credentials are available, the execution flow is:
 
-The client exposes GET and HEAD only. The tests do not send API writes to the public demo.
+1. The test creates `LoginPage(page, app_url)` and navigates to the application.
+2. `LoginPage.login()` fills the username and password fields and clicks the Login button.
+3. The test verifies the authenticated page title using Playwright's `expect` assertions.
+4. The test creates `CalendarPage(page)`.
+5. `CalendarPage` uses a `FrameLocator` to access controls inside `iframe[name="cal"]`.
+6. The test checks Calendar controls and date information or performs a view/date action and verifies the resulting UI state.
 
-## 5. Assertions and failure handling
+Patient Finder tests follow the same login process and then use `PatientSearchPage`.
 
-UI checks use Playwright's web-first `expect` assertions for states such as visible elements, titles, and text. API checks inspect HTTP status, response headers, timing, JSON structure, or declared capabilities.
+The Patient Search page object waits for the Calendar frame, expands navigation when required, opens Finder, and accesses the search fields and controls inside `iframe[name="fin"]`.
 
-After a test phase, Pytest calls the `pytest_runtest_makereport` hook in `conftest.py`. When a report has failed and the item still has an open browser `page`, the hook attempts a full-page screenshot. It masks iframes, form controls, tables, grids, and dialogs and writes the file under `screenshots/`. A capture problem is reported by exception type; it does not replace the original test result. API tests without an open page do not produce screenshots.
+The unauthenticated tests in `tests/ui/test_login.py` do not request `demo_credentials`. They can therefore verify empty and invalid login behavior without configured demo credentials.
 
-## 6. HTML report
+## 4. API Test Execution
 
-The `pytest-html` plugin reads the configured options from `pytest.ini` and writes `reports/healthcare_report.html`, including the run's passed, skipped, and failed results. `--self-contained-html` makes the report a standalone file. The repository `.gitignore` excludes generated reports and screenshots. GitHub Actions uploads the HTML report as a run artifact, not the screenshots.
+API tests use the shared API client fixtures.
 
-## 7. Current CI behavior
+The execution flow is:
 
-`.github/workflows/tests.yml` installs the declared requirements and Chromium, then runs `python -m pytest` without optional credentials. Unauthenticated UI/API tests run; tests requiring UI credentials or a protected API token are reported as skipped. The artifact-upload step runs even when Pytest fails, so the report is available for diagnosis.
+1. `OpenEMRApiClient` combines the application URL with the `/apis/default/fhir` endpoint.
+2. Methods such as `get_fhir_metadata()`, `head_fhir_metadata()`, and `get_fhir_resource()` make Requests calls using a configured timeout and FHIR JSON Accept header.
+3. If an API token is configured, the client adds a Bearer authorization header.
+4. The client does not obtain, refresh, or manage OAuth tokens.
+5. `test_fhir_metadata.py` validates the public FHIR CapabilityStatement and checks that protected read/search requests without credentials return HTTP 401.
+6. `test_fhir_resources.py` contains protected, read-only resource tests. Positive search and read tests require an authorized token and configured synthetic resource IDs.
+7. Tests with missing prerequisites are skipped rather than treated as successful.
+8. The API fixture closes the Requests session after execution.
 
-For local results and project details, see the [README](../README.md) and [API coverage](api_coverage.md).
+The API client exposes GET and HEAD operations only. No POST, PUT, PATCH, or DELETE requests are sent to the public demo.
+
+## 5. Assertions and Failure Handling
+
+UI and API tests use different assertion methods.
+
+**UI assertions**
+
+Playwright's web-first `expect` assertions verify conditions such as:
+
+- Element visibility.
+- Page title.
+- Expected text.
+- UI state after an interaction.
+
+**API assertions**
+
+API tests validate:
+
+- HTTP status codes.
+- Response headers and content type.
+- Response time against the configured target.
+- JSON response structure.
+- FHIR resource and CapabilityStatement details.
+
+After a test finishes, Pytest invokes the `pytest_runtest_makereport` hook defined in `conftest.py`.
+
+When a test fails and an open browser page is available, the hook attempts to capture a full-page screenshot.
+
+Before saving the screenshot, it masks iframes, form controls, tables, grids, and dialogs. Screenshots are stored under `screenshots/`.
+
+If screenshot capture fails, the hook reports the exception type without replacing the original test result.
+
+API tests that do not have an open browser page do not generate screenshots.
+
+## 6. HTML Report
+
+The `pytest-html` plugin uses the configuration in `pytest.ini` to generate:
+
+`reports/healthcare_report.html`
+
+The report includes the test execution results, including passed, skipped, and failed tests.
+
+The `--self-contained-html` option generates a standalone HTML report.
+
+Generated reports and screenshots are excluded from Git through `.gitignore`.
+
+GitHub Actions uploads the HTML report as a workflow artifact. Screenshots are not included in the artifact upload.
+
+## 7. Current CI Behavior
+
+The workflow in `.github/workflows/tests.yml` performs the following steps:
+
+1. Checks out the repository.
+2. Sets up Python.
+3. Installs the dependencies listed in `requirements.txt`.
+4. Installs Chromium and its required dependencies.
+5. Runs the complete test suite using `python -m pytest`.
+6. Uploads the HTML report as a workflow artifact.
+
+The CI workflow runs without optional demo credentials or protected API tokens.
+
+As a result, tests that do not require authentication execute normally, while tests requiring UI credentials or an authorized FHIR API token are reported as skipped.
+
+The report-upload step uses `if: always()`, allowing the workflow to upload the HTML report even when the test step fails, provided the report was generated.
+
+For project details and actual test results, see:
+
+- [README](../README.md)
+- [API Coverage](api_coverage.md)
